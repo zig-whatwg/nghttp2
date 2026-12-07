@@ -73,6 +73,7 @@
 #define NGHTTP2_OPT_STREAM_RESET_RATE_LIMIT 0x8000U
 #define NGHTTP2_OPT_MAX_CONTINUATIONS 0x010000U
 #define NGHTTP2_OPT_GLITCH_RATE_LIMIT 0x020000U
+#define NGHTTP2_OPT_SEND_RFC7540_PRIORITIES 0x040000U
 
 /**
  * Struct to store option values for nghttp2_session.
@@ -153,6 +154,10 @@ struct nghttp2_option {
    * NGHTTP2_OPT_NO_RFC9113_LEADING_AND_TRAILING_WS_VALIDATION
    */
   int no_rfc9113_leading_and_trailing_ws_validation;
+  /**
+   * NGHTTP2_OPT_SEND_RFC7540_PRIORITIES
+   */
+  int send_rfc7540_priorities;
   /**
    * NGHTTP2_OPT_USER_RECV_EXT_TYPES
    */

@@ -564,6 +564,11 @@ static int session_new(nghttp2_session **session_ptr,
         NGHTTP2_OPTMASK_NO_RFC9113_LEADING_AND_TRAILING_WS_VALIDATION;
     }
 
+    if ((option->opt_set_mask & NGHTTP2_OPT_SEND_RFC7540_PRIORITIES) &&
+        option->send_rfc7540_priorities) {
+      (*session_ptr)->opt_flags |= NGHTTP2_OPTMASK_SEND_RFC7540_PRIORITIES;
+    }
+
     if (option->opt_set_mask & NGHTTP2_OPT_STREAM_RESET_RATE_LIMIT) {
       nghttp2_ratelim_init(&(*session_ptr)->stream_reset_ratelim,
                            option->stream_reset_burst,

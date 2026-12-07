@@ -36,8 +36,9 @@
    return value, the caller must not free |nva_copy| after this
    function returns. */
 static int32_t submit_headers_shared(nghttp2_session *session, uint8_t flags,
-                                     int32_t stream_id, nghttp2_nv *nva_copy,
-                                     size_t nvlen,
+                                     int32_t stream_id,
+                                     const nghttp2_priority_spec *pri_spec,
+                                     nghttp2_nv *nva_copy, size_t nvlen,
                                      const nghttp2_data_provider_wrap *dpw,
                                      void *stream_user_data) {
   int rv;
@@ -46,8 +47,27 @@ static int32_t submit_headers_shared(nghttp2_session *session, uint8_t flags,
   nghttp2_frame *frame = NULL;
   nghttp2_headers_category hcat;
   nghttp2_mem *mem;
+  nghttp2_priority_spec pri_spec_copy;
+  const nghttp2_priority_spec *frame_pri_spec = NULL;
 
   mem = &session->mem;
+
+  /* With NGHTTP2_OPTMASK_SEND_RFC7540_PRIORITIES, the HEADERS frame
+     that opens a stream carries a non-default |pri_spec| (RFC 9113
+     5.3.2 keeps the fields).  No dependency tree is kept. */
+  if (stream_id == -1 && pri_spec &&
+      (session->opt_flags & NGHTTP2_OPTMASK_SEND_RFC7540_PRIORITIES) &&
+      !nghttp2_priority_spec_check_default(pri_spec)) {
+    if (session->next_stream_id <= INT32_MAX &&
+        pri_spec->stream_id == (int32_t)session->next_stream_id) {
+      rv = NGHTTP2_ERR_INVALID_ARGUMENT;
+      goto fail;
+    }
+
+    pri_spec_copy = *pri_spec;
+    nghttp2_priority_spec_normalize_weight(&pri_spec_copy);
+    frame_pri_spec = &pri_spec_copy;
+  }
 
   item = nghttp2_mem_malloc(mem, sizeof(nghttp2_outbound_item));
   if (item == NULL) {
@@ -67,6 +87,10 @@ static int32_t submit_headers_shared(nghttp2_session *session, uint8_t flags,
     (uint8_t)((flags & (NGHTTP2_FLAG_END_STREAM | NGHTTP2_FLAG_PRIORITY)) |
               NGHTTP2_FLAG_END_HEADERS);
 
+  if (frame_pri_spec) {
+    flags_copy |= NGHTTP2_FLAG_PRIORITY;
+  }
+
   if (stream_id == -1) {
     if (session->next_stream_id > INT32_MAX) {
       rv = NGHTTP2_ERR_STREAM_ID_NOT_AVAILABLE;
@@ -84,8 +108,8 @@ static int32_t submit_headers_shared(nghttp2_session *session, uint8_t flags,
 
   frame = &item->frame;
 
-  nghttp2_frame_headers_init(&frame->headers, flags_copy, stream_id, hcat, NULL,
-                             nva_copy, nvlen);
+  nghttp2_frame_headers_init(&frame->headers, flags_copy, stream_id, hcat,
+                             frame_pri_spec, nva_copy, nvlen);
 
   rv = nghttp2_session_add_item(session, item);
 
@@ -111,6 +135,7 @@ fail2:
 
 static int32_t submit_headers_shared_nva(nghttp2_session *session,
                                          uint8_t flags, int32_t stream_id,
+                                         const nghttp2_priority_spec *pri_spec,
                                          const nghttp2_nv *nva, size_t nvlen,
                                          const nghttp2_data_provider_wrap *dpw,
                                          void *stream_user_data) {
@@ -125,8 +150,8 @@ static int32_t submit_headers_shared_nva(nghttp2_session *session,
     return rv;
   }
 
-  return submit_headers_shared(session, flags, stream_id, nva_copy, nvlen, dpw,
-                               stream_user_data);
+  return submit_headers_shared(session, flags, stream_id, pri_spec, nva_copy,
+                               nvlen, dpw, stream_user_data);
 }
 
 int nghttp2_submit_trailer(nghttp2_session *session, int32_t stream_id,
@@ -136,7 +161,8 @@ int nghttp2_submit_trailer(nghttp2_session *session, int32_t stream_id,
   }
 
   return (int)submit_headers_shared_nva(session, NGHTTP2_FLAG_END_STREAM,
-                                        stream_id, nva, nvlen, NULL, NULL);
+                                        stream_id, NULL, nva, nvlen, NULL,
+                                        NULL);
 }
 
 int32_t nghttp2_submit_headers(nghttp2_session *session, uint8_t flags,
@@ -144,8 +170,6 @@ int32_t nghttp2_submit_headers(nghttp2_session *session, uint8_t flags,
                                const nghttp2_priority_spec *pri_spec,
                                const nghttp2_nv *nva, size_t nvlen,
                                void *stream_user_data) {
-  (void)pri_spec;
-
   if (stream_id == -1) {
     if (session->server) {
       return NGHTTP2_ERR_PROTO;
@@ -156,8 +180,8 @@ int32_t nghttp2_submit_headers(nghttp2_session *session, uint8_t flags,
 
   flags &= NGHTTP2_FLAG_END_STREAM;
 
-  return submit_headers_shared_nva(session, flags, stream_id, nva, nvlen, NULL,
-                                   stream_user_data);
+  return submit_headers_shared_nva(session, flags, stream_id, pri_spec, nva,
+                                   nvlen, NULL, stream_user_data);
 }
 
 int nghttp2_submit_ping(nghttp2_session *session, uint8_t flags,
@@ -657,6 +681,7 @@ static uint8_t set_request_flags(const nghttp2_data_provider_wrap *dpw) {
 }
 
 static int32_t submit_request_shared(nghttp2_session *session,
+                                     const nghttp2_priority_spec *pri_spec,
                                      const nghttp2_nv *nva, size_t nvlen,
                                      const nghttp2_data_provider_wrap *dpw,
                                      void *stream_user_data) {
@@ -668,8 +693,8 @@ static int32_t submit_request_shared(nghttp2_session *session,
 
   flags = set_request_flags(dpw);
 
-  return submit_headers_shared_nva(session, flags, -1, nva, nvlen, dpw,
-                                   stream_user_data);
+  return submit_headers_shared_nva(session, flags, -1, pri_spec, nva, nvlen,
+                                   dpw, stream_user_data);
 }
 
 int32_t nghttp2_submit_request(nghttp2_session *session,
@@ -678,9 +703,8 @@ int32_t nghttp2_submit_request(nghttp2_session *session,
                                const nghttp2_data_provider *data_prd,
                                void *stream_user_data) {
   nghttp2_data_provider_wrap dpw;
-  (void)pri_spec;
 
-  return submit_request_shared(session, nva, nvlen,
+  return submit_request_shared(session, pri_spec, nva, nvlen,
                                nghttp2_data_provider_wrap_v1(&dpw, data_prd),
                                stream_user_data);
 }
@@ -691,9 +715,8 @@ int32_t nghttp2_submit_request2(nghttp2_session *session,
                                 const nghttp2_data_provider2 *data_prd,
                                 void *stream_user_data) {
   nghttp2_data_provider_wrap dpw;
-  (void)pri_spec;
 
-  return submit_request_shared(session, nva, nvlen,
+  return submit_request_shared(session, pri_spec, nva, nvlen,
                                nghttp2_data_provider_wrap_v2(&dpw, data_prd),
                                stream_user_data);
 }
@@ -720,8 +743,8 @@ static int submit_response_shared(nghttp2_session *session, int32_t stream_id,
   }
 
   flags = set_response_flags(dpw);
-  return submit_headers_shared_nva(session, flags, stream_id, nva, nvlen, dpw,
-                                   NULL);
+  return submit_headers_shared_nva(session, flags, stream_id, NULL, nva, nvlen,
+                                   dpw, NULL);
 }
 
 int nghttp2_submit_response(nghttp2_session *session, int32_t stream_id,

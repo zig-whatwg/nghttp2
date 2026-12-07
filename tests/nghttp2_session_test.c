@@ -90,6 +90,7 @@ static const MunitTest tests[] = {
   munit_void_test(test_nghttp2_submit_data_twice),
   munit_void_test(test_nghttp2_submit_request_with_data),
   munit_void_test(test_nghttp2_submit_request_without_data),
+  munit_void_test(test_nghttp2_submit_request_with_rfc7540_priorities),
   munit_void_test(test_nghttp2_submit_response_with_data),
   munit_void_test(test_nghttp2_submit_response_without_data),
   munit_void_test(test_nghttp2_submit_response_push_response),
@@ -5731,6 +5732,114 @@ void test_nghttp2_submit_request_without_data(void) {
   nghttp2_hd_inflate_free(&inflater);
 
   nghttp2_session_del(session);
+}
+
+void test_nghttp2_submit_request_with_rfc7540_priorities(void) {
+  nghttp2_session *session;
+  static const nghttp2_session_callbacks callbacks = {
+    .send_callback2 = accumulator_send_callback,
+  };
+  accumulator acc;
+  my_user_data ud;
+  nghttp2_option *option;
+  nghttp2_priority_spec pri_spec;
+  nghttp2_frame frame;
+  nghttp2_mem *mem;
+  size_t off, framelen;
+  size_t i;
+  static const struct {
+    int32_t stream_id;
+    uint8_t priority;
+    int32_t dep;
+    int32_t weight;
+    uint8_t exclusive;
+  } want[] = {
+    {1, 1, 0, 256, 1},
+    {3, 1, 1, 256, 1},
+    {5, 0, 0, NGHTTP2_DEFAULT_WEIGHT, 0},
+  };
+
+  mem = nghttp2_mem_default();
+  ud.acc = &acc;
+
+  /* Without the option, |pri_spec| is ignored. */
+  acc.length = 0;
+  assert_int(0, ==, nghttp2_session_client_new(&session, &callbacks, &ud));
+
+  nghttp2_priority_spec_init(&pri_spec, 0, 220, 1);
+
+  assert_int32(1, ==,
+               nghttp2_submit_request2(session, &pri_spec, reqnv,
+                                       ARRLEN(reqnv), NULL, NULL));
+  assert_int(0, ==, nghttp2_session_send(session));
+  assert_int(0, ==, unpack_frame(&frame, acc.buf, acc.length));
+  assert_false(frame.hd.flags & NGHTTP2_FLAG_PRIORITY);
+
+  nghttp2_frame_headers_free(&frame.headers, mem);
+  nghttp2_session_del(session);
+
+  /* With it, the HEADERS frame that opens a stream carries a
+     non-default |pri_spec|, its weight clamped. */
+  nghttp2_option_new(&option);
+  nghttp2_option_set_send_rfc7540_priorities(option, 1);
+
+  acc.length = 0;
+  assert_int(0, ==,
+             nghttp2_session_client_new2(&session, &callbacks, &ud, option));
+
+  nghttp2_priority_spec_init(&pri_spec, 0, 256, 1);
+
+  assert_int32(1, ==,
+               nghttp2_submit_request2(session, &pri_spec, reqnv,
+                                       ARRLEN(reqnv), NULL, NULL));
+
+  nghttp2_priority_spec_init(&pri_spec, 1, NGHTTP2_MAX_WEIGHT + 1, 1);
+
+  assert_int32(3, ==,
+               nghttp2_submit_request2(session, &pri_spec, reqnv,
+                                       ARRLEN(reqnv), NULL, NULL));
+
+  /* A stream may not depend on itself. */
+  nghttp2_priority_spec_init(&pri_spec, 5, 16, 0);
+
+  assert_int32(NGHTTP2_ERR_INVALID_ARGUMENT, ==,
+               nghttp2_submit_request2(session, &pri_spec, reqnv,
+                                       ARRLEN(reqnv), NULL, NULL));
+
+  /* The default values send none. */
+  nghttp2_priority_spec_default_init(&pri_spec);
+
+  assert_int32(5, ==,
+               nghttp2_submit_request2(session, &pri_spec, reqnv,
+                                       ARRLEN(reqnv), NULL, NULL));
+  assert_int(0, ==, nghttp2_session_send(session));
+
+  off = 0;
+
+  for (i = 0; i < ARRLEN(want); ++i) {
+    assert_size(off + NGHTTP2_FRAME_HDLEN, <=, acc.length);
+
+    framelen = NGHTTP2_FRAME_HDLEN + ((size_t)acc.buf[off] << 16) +
+               ((size_t)acc.buf[off + 1] << 8) + acc.buf[off + 2];
+
+    assert_int(0, ==, unpack_frame(&frame, acc.buf + off, framelen));
+    assert_uint8(NGHTTP2_HEADERS, ==, frame.hd.type);
+    assert_int32(want[i].stream_id, ==, frame.hd.stream_id);
+    assert_uint8(want[i].priority, ==,
+                 (frame.hd.flags & NGHTTP2_FLAG_PRIORITY) != 0);
+    assert_int32(want[i].dep, ==, frame.headers.pri_spec.stream_id);
+    assert_int32(want[i].weight, ==, frame.headers.pri_spec.weight);
+    assert_uint8(want[i].exclusive, ==, frame.headers.pri_spec.exclusive);
+
+    nghttp2_frame_headers_free(&frame.headers, mem);
+
+    off += framelen;
+  }
+
+  assert_size(acc.length, ==, off);
+
+  nghttp2_session_del(session);
+  nghttp2_option_del(option);
 }
 
 void test_nghttp2_submit_response_with_data(void) {

@@ -3216,6 +3216,41 @@ nghttp2_option_set_no_rfc9113_leading_and_trailing_ws_validation(
 /**
  * @function
  *
+ * This option, if set to nonzero, makes a client send the |pri_spec|
+ * passed to `nghttp2_submit_request2()`, `nghttp2_submit_request()`
+ * or `nghttp2_submit_headers()` in the HEADERS frame that opens the
+ * stream: its stream dependency, exclusive flag and weight, with the
+ * PRIORITY flag set (:rfc:`7540` priority signals, deprecated but
+ * kept in the frame format by :rfc:`9113` section 5.3.2).  Some
+ * deployed clients still send them, and some servers still act on
+ * them.  A |pri_spec| that is ``NULL``, or filled with the default
+ * values (see `nghttp2_priority_spec_check_default()`), sends none,
+ * as does any HEADERS frame that does not open a stream.
+ *
+ * The library keeps no dependency tree: it schedules nothing by these
+ * values and does not check the dependency against the streams it
+ * knows, except that a stream may not depend on itself
+ * (:enum:`nghttp2_error.NGHTTP2_ERR_INVALID_ARGUMENT`).  The weight
+ * is clamped to [:macro:`NGHTTP2_MIN_WEIGHT`,
+ * :macro:`NGHTTP2_MAX_WEIGHT`].  Changing a stream's priority after it
+ * is open (a PRIORITY frame) is not supported.
+ *
+ * By default, this option is set to zero and |pri_spec| is ignored.
+ */
+NGHTTP2_EXTERN void
+nghttp2_option_set_send_rfc7540_priorities(nghttp2_option *option, int val);
+
+/**
+ * @macro
+ *
+ * Defined when `nghttp2_option_set_send_rfc7540_priorities()` is
+ * available.
+ */
+#define NGHTTP2_HAS_SEND_RFC7540_PRIORITIES 1
+
+/**
+ * @function
+ *
  * This function sets the rate limit for the incoming stream reset
  * (RST_STREAM frame).  It is server use only.  It is a token-bucket
  * based rate limiter.  |burst| specifies the number of tokens that is
@@ -4466,7 +4501,8 @@ nghttp2_priority_spec_check_default(const nghttp2_priority_spec *pri_spec);
  *
  * Submits HEADERS frame and optionally one or more DATA frames.
  *
- * The |pri_spec| is ignored.
+ * The |pri_spec| is ignored, unless
+ * `nghttp2_option_set_send_rfc7540_priorities()` is set to nonzero.
  *
  * The |nva| is an array of name/value pair :type:`nghttp2_nv` with
  * |nvlen| elements.  The application is responsible to include
@@ -4536,7 +4572,8 @@ NGHTTP2_EXTERN int32_t nghttp2_submit_request(
  *
  * Submits HEADERS frame and optionally one or more DATA frames.
  *
- * The |pri_spec| is ignored.
+ * The |pri_spec| is ignored, unless
+ * `nghttp2_option_set_send_rfc7540_priorities()` is set to nonzero.
  *
  * The |nva| is an array of name/value pair :type:`nghttp2_nv` with
  * |nvlen| elements.  The application is responsible to include
@@ -4820,7 +4857,8 @@ NGHTTP2_EXTERN int nghttp2_submit_trailer(nghttp2_session *session,
  * assigned stream ID will be returned.  Otherwise, specify stream ID
  * in |stream_id|.
  *
- * The |pri_spec| is ignored.
+ * The |pri_spec| is ignored, unless
+ * `nghttp2_option_set_send_rfc7540_priorities()` is set to nonzero.
  *
  * The |nva| is an array of name/value pair :type:`nghttp2_nv` with
  * |nvlen| elements.  The application is responsible to include
