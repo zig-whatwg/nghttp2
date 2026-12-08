@@ -91,6 +91,7 @@ static const MunitTest tests[] = {
   munit_void_test(test_nghttp2_submit_request_with_data),
   munit_void_test(test_nghttp2_submit_request_without_data),
   munit_void_test(test_nghttp2_submit_request_with_rfc7540_priorities),
+  munit_void_test(test_nghttp2_session_header_table_size_before_settings_ack),
   munit_void_test(test_nghttp2_submit_response_with_data),
   munit_void_test(test_nghttp2_submit_response_without_data),
   munit_void_test(test_nghttp2_submit_response_push_response),
@@ -5840,6 +5841,81 @@ void test_nghttp2_submit_request_with_rfc7540_priorities(void) {
 
   nghttp2_session_del(session);
   nghttp2_option_del(option);
+}
+
+void test_nghttp2_session_header_table_size_before_settings_ack(void) {
+  nghttp2_session *session;
+  static const nghttp2_session_callbacks callbacks = {
+    .on_frame_recv_callback = on_frame_recv_callback,
+    .send_callback2 = null_send_callback,
+  };
+  my_user_data ud;
+  nghttp2_bufs bufs;
+  nghttp2_buf *buf;
+  nghttp2_hd_deflater deflater;
+  nghttp2_settings_entry iv[2];
+  nghttp2_outbound_item *item;
+  nghttp2_ssize rv;
+  nghttp2_mem *mem;
+
+  mem = nghttp2_mem_default();
+  frame_pack_bufs_init(&bufs);
+
+  /* A client advertises a larger header table.  The server applies it
+     to its encoder and sends a response header block that starts with
+     a dynamic table size update to it, ahead of its SETTINGS ACK
+     (Chromium accepts this: its decoder's limit is the advertised size
+     from the start, SpdySession::InitializeInternal). */
+  assert_int(0, ==, nghttp2_session_client_new(&session, &callbacks, &ud));
+
+  iv[0].settings_id = NGHTTP2_SETTINGS_HEADER_TABLE_SIZE;
+  iv[0].value = 65536;
+
+  assert_int(0, ==,
+             nghttp2_submit_settings(session, NGHTTP2_FLAG_NONE, iv, 1));
+  assert_size(65536, ==, session->hd_inflater.settings_hd_table_bufsize_max);
+  assert_int(0, ==, nghttp2_session_send(session));
+
+  open_sent_stream2(session, 1, NGHTTP2_STREAM_OPENING);
+
+  nghttp2_hd_deflate_init2(&deflater, 65536, mem);
+  assert_int(0, ==, nghttp2_hd_deflate_change_table_size(&deflater, 65536));
+
+  rv = pack_headers(&bufs, &deflater, 1, NGHTTP2_FLAG_END_HEADERS, resnv,
+                    ARRLEN(resnv), mem);
+  assert_ptrdiff(0, ==, rv);
+
+  buf = &bufs.head->buf;
+
+  ud.frame_recv_cb_called = 0;
+  rv = nghttp2_session_mem_recv2(session, buf->pos, nghttp2_buf_len(buf));
+
+  assert_ptrdiff((nghttp2_ssize)nghttp2_buf_len(buf), ==, rv);
+  assert_int(1, ==, ud.frame_recv_cb_called);
+
+  item = nghttp2_session_get_next_ob_item(session);
+  assert_true(item == NULL || item->frame.hd.type != NGHTTP2_GOAWAY);
+
+  nghttp2_bufs_reset(&bufs);
+  nghttp2_hd_deflate_free(&deflater);
+  nghttp2_session_del(session);
+
+  /* A smaller value still waits for the ACK; so does a frame carrying
+     both a smaller and a larger one. */
+  assert_int(0, ==, nghttp2_session_client_new(&session, &callbacks, &ud));
+
+  iv[0].settings_id = NGHTTP2_SETTINGS_HEADER_TABLE_SIZE;
+  iv[0].value = 1024;
+  iv[1].settings_id = NGHTTP2_SETTINGS_HEADER_TABLE_SIZE;
+  iv[1].value = 65536;
+
+  assert_int(0, ==,
+             nghttp2_submit_settings(session, NGHTTP2_FLAG_NONE, iv, 2));
+  assert_size(NGHTTP2_HD_DEFAULT_MAX_BUFFER_SIZE, ==,
+              session->hd_inflater.settings_hd_table_bufsize_max);
+
+  nghttp2_session_del(session);
+  nghttp2_bufs_free(&bufs);
 }
 
 void test_nghttp2_submit_response_with_data(void) {

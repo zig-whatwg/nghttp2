@@ -7316,6 +7316,53 @@ session_append_inflight_settings(nghttp2_session *session,
   *i = settings;
 }
 
+/*
+ * A SETTINGS_HEADER_TABLE_SIZE larger than the HPACK decoder's limit
+ * raises the limit when the SETTINGS frame is submitted, not when its
+ * ACK arrives.  The peer's encoder may use the new size as soon as it
+ * has processed the frame, and a header block it sends then can reach
+ * us before its ACK does; a decoder that still holds the old limit
+ * fails the connection with COMPRESSION_ERROR.  A higher limit only
+ * lets the decoder accept more, so raising it early is safe.  This is
+ * what Chromium does: its HPACK decoder's limit is the advertised size
+ * from the start of the session (net/spdy/spdy_session.cc,
+ * SpdySession::InitializeInternal).  A frame that also carries a value
+ * no larger than the limit, one submitted while another SETTINGS frame
+ * is unacknowledged, and one submitted in the middle of a header block
+ * still wait for the ACK.
+ */
+static void session_raise_inflater_table_size(nghttp2_session *session,
+                                              const nghttp2_settings_entry *iv,
+                                              size_t niv) {
+  size_t i;
+  uint32_t value = 0;
+  int seen = 0;
+
+  if (session->inflight_settings_head == NULL ||
+      session->inflight_settings_head->next != NULL ||
+      session->hd_inflater.state != NGHTTP2_HD_STATE_INFLATE_START) {
+    return;
+  }
+
+  for (i = 0; i < niv; ++i) {
+    if (iv[i].settings_id != NGHTTP2_SETTINGS_HEADER_TABLE_SIZE) {
+      continue;
+    }
+
+    if (iv[i].value <= session->hd_inflater.settings_hd_table_bufsize_max) {
+      return;
+    }
+
+    value = iv[i].value;
+    seen = 1;
+  }
+
+  if (seen) {
+    /* The state is checked above, so this cannot fail. */
+    (void)nghttp2_hd_inflate_change_table_size(&session->hd_inflater, value);
+  }
+}
+
 int nghttp2_session_add_settings(nghttp2_session *session, uint8_t flags,
                                  const nghttp2_settings_entry *iv, size_t niv) {
   nghttp2_outbound_item *item;
@@ -7405,6 +7452,7 @@ int nghttp2_session_add_settings(nghttp2_session *session, uint8_t flags,
     ++session->obq_flood_counter_;
   } else {
     session_append_inflight_settings(session, inflight_settings);
+    session_raise_inflater_table_size(session, iv, niv);
   }
 
   /* Extract NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS and ENABLE_PUSH
